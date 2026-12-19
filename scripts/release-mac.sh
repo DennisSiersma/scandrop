@@ -23,31 +23,58 @@ grep -q "const version = \"$VERSION\"" main.go || { echo "main.go staat niet op 
 PUB="$("$OPENSSL" pkey -in "$KEY" -pubout -outform DER | tail -c 32 | base64)"
 grep -q "const updatePublicKey = \"$PUB\"" updater.go || { echo "De sleutel past niet bij updatePublicKey in updater.go."; exit 1; }
 
-W="$(mktemp -d)"
-trap 'rm -rf "$W"' EXIT
-
-echo "Wachten op de concept-release van GitHub Actions..."
-for _ in $(seq 1 90); do
-  gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 && break
-  sleep 10
-done
-gh release download "$TAG" -R "$REPO" -D "$W/in"
-
-echo "Universal app bouwen..."
+# Werkmap blijft bewaard, zodat het script na een onderbreking verdergaat
+# met dezelfde inzending bij Apple (notariseren kan lang duren).
+W="dist/release-$VERSION"
+mkdir -p "$W"
 APP="$W/ScanDrop.app"
-mkdir -p "$APP/Contents/MacOS"
-lipo -create -output "$APP/Contents/MacOS/scandrop" "$W/in/scandrop-darwin-arm64" "$W/in/scandrop-darwin-amd64"
-chmod 755 "$APP/Contents/MacOS/scandrop"
-sed "s/__VERSION__/$VERSION/g" macos/Info.plist > "$APP/Contents/Info.plist"
-[ "$("$APP/Contents/MacOS/scandrop" versie)" = "ScanDrop $VERSION" ] || { echo "Het programma meldt een andere versie."; exit 1; }
 
-echo "Ondertekenen met $IDENTITY..."
-codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier nl.farcon.scandrop "$APP"
-codesign --verify --deep --strict --verbose=2 "$APP"
+if [ ! -f "$W/submission-id" ]; then
+  echo "Wachten op de concept-release van GitHub Actions..."
+  for _ in $(seq 1 90); do
+    gh release view "$TAG" -R "$REPO" >/dev/null 2>&1 && break
+    sleep 10
+  done
+  rm -rf "$W/in" "$APP"
+  gh release download "$TAG" -R "$REPO" -D "$W/in"
 
-echo "Notariseren bij Apple (meestal een paar minuten)..."
-ditto -c -k --keepParent "$APP" "$W/notarize.zip"
-xcrun notarytool submit "$W/notarize.zip" --keychain-profile "$PROFILE" --wait
+  echo "Universal app bouwen..."
+  mkdir -p "$APP/Contents/MacOS"
+  lipo -create -output "$APP/Contents/MacOS/scandrop" "$W/in/scandrop-darwin-arm64" "$W/in/scandrop-darwin-amd64"
+  chmod 755 "$APP/Contents/MacOS/scandrop"
+  sed "s/__VERSION__/$VERSION/g" macos/Info.plist > "$APP/Contents/Info.plist"
+  [ "$("$APP/Contents/MacOS/scandrop" versie)" = "ScanDrop $VERSION" ] || { echo "Het programma meldt een andere versie."; exit 1; }
+
+  echo "Ondertekenen met $IDENTITY..."
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier nl.farcon.scandrop "$APP"
+  codesign --verify --deep --strict --verbose=2 "$APP"
+
+  echo "Insturen voor notarisatie bij Apple..."
+  ditto -c -k --keepParent "$APP" "$W/notarize.zip"
+  xcrun notarytool submit "$W/notarize.zip" --keychain-profile "$PROFILE" --output-format json > "$W/submit.json"
+  sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$W/submit.json" > "$W/submission-id"
+  [ -s "$W/submission-id" ] || { echo "Geen inzendings-ID van Apple ontvangen:"; cat "$W/submit.json"; rm -f "$W/submission-id"; exit 1; }
+fi
+
+SUB="$(cat "$W/submission-id")"
+echo "Wachten op Apple (inzending $SUB); de eerste keer kan dit lang duren..."
+until xcrun notarytool wait "$SUB" --keychain-profile "$PROFILE" --timeout 30m; do
+  STATUS="$(xcrun notarytool info "$SUB" --keychain-profile "$PROFILE" 2>&1 | sed -n 's/^ *status: //p')"
+  case "$STATUS" in
+    "In Progress") echo "Nog bezig..." ;;
+    *) echo "Notarisatie niet gelukt (status: $STATUS). Details:"
+       xcrun notarytool log "$SUB" --keychain-profile "$PROFILE" || true
+       rm -f "$W/submission-id"
+       exit 1 ;;
+  esac
+done
+STATUS="$(xcrun notarytool info "$SUB" --keychain-profile "$PROFILE" 2>&1 | sed -n 's/^ *status: //p')"
+if [ "$STATUS" != "Accepted" ]; then
+  echo "Notarisatie niet gelukt (status: $STATUS). Details:"
+  xcrun notarytool log "$SUB" --keychain-profile "$PROFILE" || true
+  rm -f "$W/submission-id"
+  exit 1
+fi
 xcrun stapler staple "$APP"
 spctl --assess --type execute --verbose "$APP"
 
@@ -79,4 +106,5 @@ gh release upload "$TAG" -R "$REPO" --clobber "$W/out/$MACZIP" "$W/out/manifest.
 gh release delete-asset "$TAG" scandrop-darwin-arm64 -R "$REPO" -y
 gh release delete-asset "$TAG" scandrop-darwin-amd64 -R "$REPO" -y
 gh release edit "$TAG" -R "$REPO" --draft=false --latest
+rm -rf "$W"
 echo "Klaar: https://github.com/$REPO/releases/tag/$TAG"
