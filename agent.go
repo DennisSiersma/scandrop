@@ -8,8 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+// cfgMu guards the shared config when one destination finds the printer at
+// a new address and saves it.
+var cfgMu sync.Mutex
 
 // errRegisterAgain asks Run to register again after a short pause, without
 // treating it as a connection problem.
@@ -21,12 +26,14 @@ type unreachableError struct{ msg string }
 
 func (e unreachableError) Error() string { return e.msg }
 
-// Agent keeps this computer registered on the printer panel and turns
-// walkup events into files.
+// Agent keeps one destination registered on the printer panel and turns
+// walkup events into files. Every destination gets its own Agent.
 type Agent struct {
 	cfgPath   string
 	cfg       *Config
+	target    Target
 	cl        *Client
+	host      string // printer address the client talks to
 	log       *log.Logger
 	statePath string
 	sub       string
@@ -44,12 +51,35 @@ type Agent struct {
 	firstBackoff time.Duration
 }
 
+// NewAgent returns the agent for the main destination.
 func NewAgent(cfg *Config, logger *log.Logger) *Agent {
+	return newTargetAgent(cfg, cfg.targets()[0], "aanmelding.txt", logger)
+}
+
+// stateFileFor names the file that remembers a destination's registration.
+func stateFileFor(index int, name string) string {
+	if index == 0 {
+		return "aanmelding.txt"
+	}
+	var b strings.Builder
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteRune('-')
+		}
+	}
+	return "aanmelding-" + b.String() + ".txt"
+}
+
+func newTargetAgent(cfg *Config, t Target, stateFile string, logger *log.Logger) *Agent {
 	a := &Agent{
 		cfg:          cfg,
+		target:       t,
 		cl:           NewClient(cfg.Printer),
+		host:         cfg.Printer,
 		log:          logger,
-		statePath:    filepath.Join(configDir(), "aanmelding.txt"),
+		statePath:    filepath.Join(configDir(), stateFile),
 		feederGrace:  8 * time.Second,
 		platenGrace:  60 * time.Second,
 		pollSeconds:  100,
@@ -60,7 +90,7 @@ func NewAgent(cfg *Config, logger *log.Logger) *Agent {
 		return identify(ctx, mdnsLookup(ctx, 2500*time.Millisecond))
 	}
 	a.notify = func(title, msg string) {
-		if cfg.Notify {
+		if t.Notify == nil || *t.Notify {
 			notify(title, msg)
 		}
 	}
@@ -68,7 +98,7 @@ func NewAgent(cfg *Config, logger *log.Logger) *Agent {
 		if len(files) == 0 {
 			return
 		}
-		switch cfg.AfterScan {
+		switch t.AfterScan {
 		case "open":
 			openFile(files[0])
 		case "toon_in_map":
@@ -141,6 +171,14 @@ func (a *Agent) Run(ctx context.Context) {
 // relocate looks for the configured printer (by UUID) at a new address,
 // for when the router handed it another IP. At most once per 10 minutes.
 func (a *Agent) relocate(ctx context.Context) bool {
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	if a.cfg.Printer != a.host {
+		// Another destination already found the printer at its new address.
+		a.host = a.cfg.Printer
+		a.cl = NewClient(a.host)
+		return true
+	}
 	if a.cfg.PrinterUUID == "" || time.Since(a.lastLocate) < 10*time.Minute {
 		return false
 	}
@@ -151,6 +189,7 @@ func (a *Agent) relocate(ctx context.Context) bool {
 		}
 		a.log.Printf("printer gevonden op nieuw adres %s (was %s)", f.Address, a.cfg.Printer)
 		a.cfg.Printer = f.Address
+		a.host = f.Address
 		a.cl = NewClient(f.Address)
 		if a.cfgPath != "" {
 			if err := a.cfg.save(a.cfgPath); err != nil {
@@ -196,7 +235,7 @@ func (a *Agent) removeStale(ctx context.Context) {
 
 func (a *Agent) register(ctx context.Context) error {
 	a.removeStale(ctx)
-	sub, err := a.cl.Subscribe(ctx, a.cfg.Name, a.cfg.shortcutNames())
+	sub, err := a.cl.Subscribe(ctx, a.target.Name, shortcutNames(a.target.Shortcuts))
 	if err != nil {
 		return err
 	}
@@ -209,10 +248,10 @@ func (a *Agent) register(ctx context.Context) error {
 func (a *Agent) checkPrinter(ctx context.Context) (*Capabilities, error) {
 	caps, err := a.cl.Capabilities(ctx)
 	if err != nil {
-		return nil, unreachableError{fmt.Sprintf("printer op %s niet bereikbaar (%v)", a.cfg.Printer, err)}
+		return nil, unreachableError{fmt.Sprintf("printer op %s niet bereikbaar (%v)", a.host, err)}
 	}
 	if a.cfg.PrinterUUID != "" && !strings.EqualFold(caps.UUID, a.cfg.PrinterUUID) {
-		return nil, unreachableError{fmt.Sprintf("het apparaat op %s is niet de ingestelde printer (ander netwerk?)", a.cfg.Printer)}
+		return nil, unreachableError{fmt.Sprintf("het apparaat op %s is niet de ingestelde printer (ander netwerk?)", a.host)}
 	}
 	if !caps.Walkup {
 		return nil, fmt.Errorf("%s ondersteunt geen scannen naar computer via eSCL", caps.Model)
@@ -238,7 +277,7 @@ func (a *Agent) session(ctx context.Context) error {
 	if err := a.register(ctx); err != nil {
 		return fmt.Errorf("aanmelden bij de printer mislukt: %w", err)
 	}
-	a.log.Printf("aangemeld bij %s als %q met %s", caps.Model, a.cfg.Name, strings.Join(a.cfg.shortcutNames(), ", "))
+	a.log.Printf("aangemeld bij %s als %q met %s", caps.Model, a.target.Name, strings.Join(shortcutNames(a.target.Shortcuts), ", "))
 
 	var sess *scanSession
 	unavailable := 0
@@ -312,7 +351,7 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 		case "ScanRequested":
 			if sess == nil {
-				sc, ok := a.cfg.findShortcut(ev.Shortcut)
+				sc, ok := findShortcut(a.target.Shortcuts, ev.Shortcut)
 				if !ok && ev.Shortcut != "" {
 					a.log.Printf("onbekende keuze %q van de printer; ik gebruik %q", ev.Shortcut, sc.Name)
 				}
@@ -421,7 +460,7 @@ func (a *Agent) finish(sess *scanSession) {
 		a.log.Printf("geen pagina's ontvangen")
 		return
 	}
-	files, err := saveScan(a.cfg.Folder, sess.shortcut.Format, sess.pages, sess.dpi, sess.started)
+	files, err := saveScan(a.target.Folder, sess.shortcut.Format, sess.pages, sess.dpi, sess.started)
 	if err != nil {
 		a.log.Printf("opslaan mislukt: %v", err)
 		a.notify("Scan niet opgeslagen", err.Error())
@@ -439,7 +478,7 @@ func (a *Agent) finish(sess *scanSession) {
 // ScanNow is the manual "scandrop scan" command: no panel involved.
 func (a *Agent) ScanNow(ctx context.Context, sc Shortcut) ([]string, error) {
 	if _, err := a.cl.Capabilities(ctx); err != nil {
-		return nil, fmt.Errorf("printer op %s niet bereikbaar: %w", a.cfg.Printer, err)
+		return nil, fmt.Errorf("printer op %s niet bereikbaar: %w", a.host, err)
 	}
 	sess := &scanSession{shortcut: sc, started: time.Now(), dpi: sc.Resolution}
 	saved := a.sub
@@ -452,5 +491,5 @@ func (a *Agent) ScanNow(ctx context.Context, sc Shortcut) ([]string, error) {
 	if len(sess.pages) == 0 {
 		return nil, errors.New("de printer leverde geen pagina's")
 	}
-	return saveScan(a.cfg.Folder, sc.Format, sess.pages, sess.dpi, sess.started)
+	return saveScan(a.target.Folder, sc.Format, sess.pages, sess.dpi, sess.started)
 }

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,3 +30,7 @@ func configDir() string {
 func notify(title, msg string) { _ = exec.Command("notify-send", title, msg).Start() }
 func revealFile(path string)   { _ = exec.Command("xdg-open", filepath.Dir(path)).Start() }
 func openFile(path string)     { _ = exec.Command("xdg-open", path).Start() }
+
+func icloudDrive() (string, error) {
+	return "", errors.New("iCloud Drive is alleen beschikbaar op een Mac of op Windows")
+}

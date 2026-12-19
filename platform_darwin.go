@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,3 +39,13 @@ func notify(title, msg string) {
 
 func revealFile(path string) { _ = exec.Command("/usr/bin/open", "-R", path).Start() }
 func openFile(path string)   { _ = exec.Command("/usr/bin/open", path).Start() }
+
+// icloudDrive returns the local iCloud Drive folder.
+func icloudDrive() (string, error) {
+	home, _ := os.UserHomeDir()
+	p := filepath.Join(home, "Library", "Mobile Documents", "com~apple~CloudDocs")
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return "", errors.New("iCloud Drive staat niet aan op deze Mac (Systeeminstellingen > Apple Account > iCloud)")
+	}
+	return p, nil
+}

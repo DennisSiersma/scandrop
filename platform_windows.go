@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,4 +75,14 @@ func revealFile(path string) {
 
 func openFile(path string) {
 	_ = hidden(exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", path)).Start()
+}
+
+// icloudDrive returns the folder of iCloud for Windows.
+func icloudDrive() (string, error) {
+	home, _ := os.UserHomeDir()
+	p := filepath.Join(home, "iCloudDrive")
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return "", errors.New("iCloud voor Windows is niet geinstalleerd of iCloud Drive staat uit")
+	}
+	return p, nil
 }

@@ -18,6 +18,16 @@ type Shortcut struct {
 	Resolution int    `json:"resolutie"` // 75, 150, 200, 300, 400 of 600
 }
 
+// Target is an extra destination on the printer panel, for example
+// "iCloud" next to the computer itself. Empty fields follow the main settings.
+type Target struct {
+	Name      string     `json:"naam_op_printer"`
+	Folder    string     `json:"map"`
+	AfterScan string     `json:"na_scan,omitempty"`
+	Notify    *bool      `json:"melding,omitempty"`
+	Shortcuts []Shortcut `json:"snelkoppelingen,omitempty"`
+}
+
 // Config is stored as JSON next to the log file.
 type Config struct {
 	Printer     string     `json:"printer"`
@@ -28,7 +38,12 @@ type Config struct {
 	AfterScan   string     `json:"na_scan"` // "toon_in_map", "open" of "niets"
 	Notify      bool       `json:"melding"`
 	Shortcuts   []Shortcut `json:"snelkoppelingen"`
+	Extra       []Target   `json:"extra_doelen,omitempty"`
 }
+
+// maxExtraTargets keeps room on the printer (10 destinations in total) for
+// other computers.
+const maxExtraTargets = 4
 
 const maxShortcuts = 5
 
@@ -107,12 +122,22 @@ func (c *Config) normalize() error {
 	default:
 		c.AfterScan = "toon_in_map"
 	}
-	if len(c.Shortcuts) > maxShortcuts {
-		c.Shortcuts = c.Shortcuts[:maxShortcuts]
+	c.Shortcuts = normalizeShortcuts(c.Shortcuts)
+	if len(c.Shortcuts) == 0 {
+		c.Shortcuts = defaultConfig().Shortcuts
+	}
+	return c.checkExtra()
+}
+
+// normalizeShortcuts cleans up a list of shortcuts: unique names, valid
+// values, at most five.
+func normalizeShortcuts(in []Shortcut) []Shortcut {
+	if len(in) > maxShortcuts {
+		in = in[:maxShortcuts]
 	}
 	seen := map[string]bool{}
 	var kept []Shortcut
-	for _, s := range c.Shortcuts {
+	for _, s := range in {
 		s.Name = strings.TrimSpace(s.Name)
 		if s.Name == "" || seen[strings.ToLower(s.Name)] {
 			continue
@@ -135,11 +160,61 @@ func (c *Config) normalize() error {
 		}
 		kept = append(kept, s)
 	}
-	if len(kept) == 0 {
-		kept = defaultConfig().Shortcuts
+	return kept
+}
+
+// checkExtra validates the extra destinations without filling in the
+// inherited values, so the file stays as the user wrote it.
+func (c *Config) checkExtra() error {
+	if len(c.Extra) > maxExtraTargets {
+		return fmt.Errorf("maximaal %d extra doelen", maxExtraTargets)
 	}
-	c.Shortcuts = kept
+	names := map[string]bool{strings.ToLower(c.Name): true}
+	for i := range c.Extra {
+		t := &c.Extra[i]
+		t.Name = strings.TrimSpace(t.Name)
+		t.Folder = expandHome(strings.TrimSpace(t.Folder))
+		if t.Name == "" || t.Folder == "" {
+			return fmt.Errorf("extra doel %d heeft geen naam of map", i+1)
+		}
+		if names[strings.ToLower(t.Name)] {
+			return fmt.Errorf("de naam %q wordt al gebruikt", t.Name)
+		}
+		names[strings.ToLower(t.Name)] = true
+	}
 	return nil
+}
+
+// targets returns the main destination followed by the extra ones, with
+// the inherited settings filled in.
+func (c *Config) targets() []Target {
+	notify := c.Notify
+	out := []Target{{Name: c.Name, Folder: c.Folder, AfterScan: c.AfterScan, Notify: &notify, Shortcuts: c.Shortcuts}}
+	for _, e := range c.Extra {
+		t := e
+		if t.AfterScan == "" {
+			t.AfterScan = c.AfterScan
+		}
+		if t.Notify == nil {
+			t.Notify = &notify
+		}
+		t.Shortcuts = normalizeShortcuts(t.Shortcuts)
+		if len(t.Shortcuts) == 0 {
+			t.Shortcuts = c.Shortcuts
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// findTarget looks up a destination by name (case-insensitive).
+func (c *Config) findExtra(name string) int {
+	for i, e := range c.Extra {
+		if strings.EqualFold(e.Name, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 // applyEnv lets containers configure ScanDrop without editing config.json.
@@ -183,27 +258,43 @@ func (c *Config) save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-func (c *Config) shortcutNames() []string {
-	names := make([]string, 0, len(c.Shortcuts))
-	for _, s := range c.Shortcuts {
+func shortcutNames(list []Shortcut) []string {
+	names := make([]string, 0, len(list))
+	for _, s := range list {
 		names = append(names, s.Name)
 	}
 	return names
 }
 
 // findShortcut matches the label the printer sends back; falls back to the first one.
-func (c *Config) findShortcut(name string) (Shortcut, bool) {
-	for _, s := range c.Shortcuts {
+func findShortcut(list []Shortcut, name string) (Shortcut, bool) {
+	for _, s := range list {
 		if s.Name == name {
 			return s, true
 		}
 	}
-	for _, s := range c.Shortcuts {
+	for _, s := range list {
 		if strings.EqualFold(s.Name, name) {
 			return s, true
 		}
 	}
-	return c.Shortcuts[0], false
+	return list[0], false
+}
+
+func (c *Config) shortcutNames() []string { return shortcutNames(c.Shortcuts) }
+
+func (c *Config) findShortcut(name string) (Shortcut, bool) { return findShortcut(c.Shortcuts, name) }
+
+// resolveFolder turns the shorthand "icloud" into the iCloud Drive folder.
+func resolveFolder(folder string) (string, error) {
+	if strings.EqualFold(strings.TrimSpace(folder), "icloud") {
+		root, err := icloudDrive()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(root, "Scans"), nil
+	}
+	return expandHome(folder), nil
 }
 
 func expandHome(p string) string {

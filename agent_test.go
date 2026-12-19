@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +77,8 @@ type fakePrinter struct {
 	subscriptions int
 	deleted       []string
 	expireNext    bool
+	hosts         map[string]int      // registrations per name on the panel
+	extraEvents   map[string][]string // events for other subscriptions
 }
 
 func (f *fakePrinter) handler(t *testing.T) http.Handler {
@@ -89,41 +92,59 @@ func (f *fakePrinter) handler(t *testing.T) http.Handler {
 	mux.HandleFunc("/eSCL/WalkupSubscriptions", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			body, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(body), "<HostIdentifier>Testcomputer</HostIdentifier>") {
-				t.Errorf("unexpected subscription body: %s", body)
+			m := regexp.MustCompile(`<HostIdentifier>([^<]*)</HostIdentifier>`).FindStringSubmatch(string(body))
+			if m == nil {
+				t.Errorf("subscription without host: %s", body)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			id := "abc"
+			if m[1] != "Testcomputer" {
+				id = "sub-" + strings.ToLower(strings.ReplaceAll(m[1], " ", ""))
 			}
 			f.mu.Lock()
 			f.subscriptions++
+			if f.hosts == nil {
+				f.hosts = map[string]int{}
+			}
+			f.hosts[m[1]]++
 			f.mu.Unlock()
 			// HP answers with an absolute URL on its own mDNS name.
-			w.Header().Set("Location", "http://HPA1B2C3D4E5F6.local./eSCL/WalkupSubscriptions/abc")
+			w.Header().Set("Location", "http://HPA1B2C3D4E5F6.local./eSCL/WalkupSubscriptions/"+id)
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	mux.HandleFunc("/eSCL/WalkupSubscriptions/abc", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			f.mu.Lock()
-			f.deleted = append(f.deleted, r.URL.Path)
-			f.mu.Unlock()
-			w.WriteHeader(http.StatusOK)
+	mux.HandleFunc("/eSCL/WalkupSubscriptions/", func(w http.ResponseWriter, r *http.Request) {
+		rest := strings.TrimPrefix(r.URL.Path, "/eSCL/WalkupSubscriptions/")
+		id, isEvent := strings.CutSuffix(rest, "/Event")
+		if !isEvent {
+			if r.Method == http.MethodDelete {
+				f.mu.Lock()
+				f.deleted = append(f.deleted, r.URL.Path)
+				f.mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}
+			return
 		}
-	})
-	mux.HandleFunc("/eSCL/WalkupSubscriptions/abc/Event", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("timeout") == "" {
 			t.Errorf("event poll without timeout")
 		}
 		f.mu.Lock()
-		if f.expireNext {
+		if f.expireNext && id == "abc" {
 			f.expireNext = false
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		var ev string
-		if len(f.events) > 0 {
-			ev, f.events = f.events[0], f.events[1:]
+		if id == "abc" {
+			if len(f.events) > 0 {
+				ev, f.events = f.events[0], f.events[1:]
+			}
+		} else if q := f.extraEvents[id]; len(q) > 0 {
+			ev, f.extraEvents[id] = q[0], q[1:]
 		}
 		f.mu.Unlock()
 		if ev == "" {
@@ -437,5 +458,96 @@ func TestAgentFollowsPrinterToNewAddress(t *testing.T) {
 	saved, err := loadConfig(a.cfgPath)
 	if err != nil || saved.Printer != newAddr {
 		t.Fatalf("new address not saved: %v %+v", err, saved)
+	}
+}
+
+func TestSecondDestinationGetsItsOwnScans(t *testing.T) {
+	fp := &fakePrinter{
+		pages: [][]byte{testJPEG(t, 120, 170, false)},
+		extraEvents: map[string][]string{"sub-icloud": {
+			fakeEvent("HostSelected", "", "false"),
+			fakeEvent("ScanRequested", "PDF", "false"),
+			fakeEvent("ScanPagesComplete", "", "false"),
+		}},
+	}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+
+	main, cloud := t.TempDir(), t.TempDir()
+	a := newTestAgent(t, srv.URL, main)
+	cfg := a.cfg
+	cfg.Extra = []Target{{Name: "iCloud", Folder: cloud, AfterScan: "niets"}}
+	if err := cfg.normalize(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := cfg.save(path); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { runTargets(ctx, path, cfg, log.New(os.Stderr, "", 0)); close(done) }()
+	files := waitForFiles(t, cloud, 1)
+	cancel()
+	<-done
+
+	if !strings.HasSuffix(files[0], ".pdf") {
+		t.Errorf("expected a PDF in the iCloud folder, got %v", files)
+	}
+	if others, _ := filepath.Glob(filepath.Join(main, "Scan *")); len(others) != 0 {
+		t.Errorf("scan also landed in the main folder: %v", others)
+	}
+	if fp.hosts["Testcomputer"] == 0 || fp.hosts["iCloud"] == 0 {
+		t.Errorf("both destinations should be on the panel: %v", fp.hosts)
+	}
+	if len(fp.deleted) < 2 {
+		t.Errorf("both destinations should be removed on shutdown, got %v", fp.deleted)
+	}
+}
+
+func TestNewDestinationAppearsWithoutRestart(t *testing.T) {
+	fp := &fakePrinter{}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+	a := newTestAgent(t, srv.URL, t.TempDir())
+	cfg := a.cfg
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := cfg.save(path); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { runTargets(ctx, path, cfg, log.New(os.Stderr, "", 0)); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	time.Sleep(300 * time.Millisecond)
+	if err := cmdTarget(path, []string{"toevoegen", "Archief", t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		fp.mu.Lock()
+		n := fp.hosts["Archief"]
+		fp.mu.Unlock()
+		if n > 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("new destination was not registered after the config changed")
+}
+
+func TestTargetNamesMustBeUnique(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.Printer = "192.168.0.50"
+	cfg.Name = "Mac"
+	cfg.Extra = []Target{{Name: "mac", Folder: "/tmp/x"}}
+	if err := cfg.normalize(); err == nil {
+		t.Fatal("duplicate name should be refused")
+	}
+	if got := stateFileFor(1, "iCloud (iPhone)"); got != "aanmelding-icloud--iphone-.txt" {
+		t.Errorf("stateFileFor = %q", got)
 	}
 }

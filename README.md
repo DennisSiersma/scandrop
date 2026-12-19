@@ -32,6 +32,27 @@ ScanDrop start daarna vanzelf als je inlogt. Verwijderen kan met `Verwijder van 
 
 Het IP-adres staat op het printerscherm onder Netwerk. Krijgt de printer later een ander adres van de router, dan zoekt ScanDrop hem zelf terug (via mDNS, op basis van de vaste herkenning van de printer). Een vast adres in de router blijft het betrouwbaarst.
 
+## Meer doelen: bijvoorbeeld iCloud voor je iPhone
+
+Een computer kan meerdere doelen op het printerscherm zetten, elk met een eigen map. Handig voor iCloud Drive: kies je dat doel op de printer, dan staat de scan binnen een paar seconden in de Bestanden-app op je iPhone.
+
+```
+scandrop doel toevoegen iCloud icloud           iCloud Drive/Scans
+scandrop doel toevoegen Facturen ~/Facturen     een gewone map
+scandrop doel                                   laat alle doelen zien
+scandrop doel verwijderen Facturen
+```
+
+Een draaiende ScanDrop neemt de wijziging binnen een paar seconden over; herstarten is niet nodig. Je kunt de doelen ook in `config.json` zetten, onder `extra_doelen` (maximaal 4). Velden die je weglaat, zoals de snelkoppelingen, nemen de hoofdinstellingen over:
+
+```json
+"extra_doelen": [
+  { "naam_op_printer": "iCloud", "map": "/Users/jij/Library/Mobile Documents/com~apple~CloudDocs/Scans", "na_scan": "niets" }
+]
+```
+
+Op Windows werkt `icloud` met iCloud voor Windows (map `iCloudDrive`).
+
 ## Op een server of in Docker
 
 ScanDrop draait ook op Linux, bijvoorbeeld naast Paperless-ngx. Op het printerscherm verschijnt dan een extra doel (zoals "Paperless") en de scans gaan direct naar de consume-map. Zie [docker-compose.example.yml](docker-compose.example.yml):
@@ -76,6 +97,7 @@ Het bestand `config.json` staat op:
 | `na_scan` | `toon_in_map`, `open` of `niets` |
 | `melding` | `true` of `false` |
 | `snelkoppelingen` | Maximaal 5. Per stuk: `naam`, `formaat` (`pdf`/`jpeg`), `kleur` (`kleur`/`grijs`), `resolutie` (75 tot 600) |
+| `extra_doelen` | Extra doelen op het printerscherm, zie hierboven |
 
 Na een wijziging ScanDrop herstarten: op de Mac `launchctl kickstart -k gui/$(id -u)/nl.farcon.scandrop`, op Windows de taak ScanDrop opnieuw starten (of uit- en weer inloggen).
 

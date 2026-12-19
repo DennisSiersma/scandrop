@@ -13,12 +13,13 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // juiste tijd in bestandsnamen, ook in een kale container
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `ScanDrop %s - scannen vanaf de HP-printer naar deze computer
@@ -27,6 +28,9 @@ Gebruik:
   scandrop [-config pad] start          draai op de achtergrond (standaard)
   scandrop [-config pad] init [adres]   stel de printer in (zonder adres: zelf zoeken)
   scandrop zoek                         zoek scanners op het netwerk
+  scandrop [-config pad] doel           laat de doelen op het printerscherm zien
+  scandrop [-config pad] doel toevoegen <naam> <map|icloud>
+  scandrop [-config pad] doel verwijderen <naam>
   scandrop [-config pad] test           controleer de printer en de instellingen
   scandrop [-config pad] scan [naam]    scan nu meteen met een snelkoppeling
   scandrop [-config pad] afmelden       haal deze computer van het printerscherm
@@ -84,6 +88,8 @@ func main() {
 		err = cmdInit(*cfgPath, strings.TrimSpace(strings.Join(fl.Args()[1:], " ")))
 	case "test":
 		err = cmdTest(*cfgPath)
+	case "doel", "doelen":
+		err = cmdTarget(*cfgPath, fl.Args()[1:])
 	case "zoek", "search":
 		err = cmdSearch()
 	case "scan":
@@ -245,18 +251,80 @@ func cmdStart(path string) error {
 		time.Sleep(time.Minute)
 		return err
 	}
-	if err := os.MkdirAll(cfg.Folder, 0o755); err != nil {
-		logger.Printf("map %s kan niet worden aangemaakt: %v", cfg.Folder, err)
-	}
-	logger.Printf("ScanDrop %s gestart (printer %s, map %s)", version, cfg.Printer, cfg.Folder)
+	logger.Printf("ScanDrop %s gestart (printer %s)", version, cfg.Printer)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	agent := NewAgent(cfg, logger)
-	agent.cfgPath = path
-	agent.Run(ctx)
+	runTargets(ctx, path, cfg, logger)
 	logger.Printf("ScanDrop gestopt")
 	return nil
+}
+
+func modTime(path string) time.Time {
+	if fi, err := os.Stat(path); err == nil {
+		return fi.ModTime()
+	}
+	return time.Time{}
+}
+
+// runTargets runs one agent per destination and starts over when the
+// config file changes, so a new destination shows up on the printer
+// without restarting ScanDrop.
+func runTargets(ctx context.Context, path string, cfg *Config, logger *log.Logger) {
+	for ctx.Err() == nil {
+		stamp := modTime(path)
+		targets := cfg.targets()
+		runCtx, cancel := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		for i, t := range targets {
+			if err := os.MkdirAll(t.Folder, 0o755); err != nil {
+				logger.Printf("map %s kan niet worden aangemaakt: %v", t.Folder, err)
+			}
+			l := logger
+			if len(targets) > 1 {
+				l = log.New(logger.Writer(), "["+t.Name+"] ", logger.Flags()|log.Lmsgprefix)
+			}
+			a := newTargetAgent(cfg, t, stateFileFor(i, t.Name), l)
+			a.cfgPath = path
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				a.Run(runCtx)
+			}()
+		}
+
+		// Wait for shutdown or a changed config file.
+		ticker := time.NewTicker(5 * time.Second)
+		for changed := false; !changed; {
+			select {
+			case <-ctx.Done():
+				changed = true
+			case <-ticker.C:
+				changed = !modTime(path).Equal(stamp)
+			}
+		}
+		ticker.Stop()
+		cancel()
+		wg.Wait()
+		if ctx.Err() != nil {
+			return
+		}
+
+		for ctx.Err() == nil {
+			next, err := loadExisting(path)
+			if err == nil {
+				logger.Printf("instellingen gewijzigd; doelen opnieuw aangemeld")
+				cfg = next
+				break
+			}
+			// Half-saved or broken file: wait for the next change.
+			logger.Printf("instellingen niet te lezen (%v); ik wacht op een nieuwe versie", err)
+			stamp = modTime(path)
+			for ctx.Err() == nil && modTime(path).Equal(stamp) {
+				_ = sleepCtx(ctx, 5*time.Second)
+			}
+		}
+	}
 }
 
 func cmdTest(path string) error {
@@ -266,9 +334,9 @@ func cmdTest(path string) error {
 	}
 	fmt.Println("Configuratie:      ", path)
 	fmt.Println("Printer:           ", cfg.Printer)
-	fmt.Println("Naam op de printer:", cfg.Name)
-	fmt.Println("Snelkoppelingen:   ", strings.Join(cfg.shortcutNames(), ", "))
-	fmt.Println("Scans komen in:    ", cfg.Folder)
+	for _, t := range cfg.targets() {
+		fmt.Printf("Doel op printer:    %s -> %s (%s)\n", t.Name, t.Folder, strings.Join(shortcutNames(t.Shortcuts), ", "))
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -293,17 +361,90 @@ func cmdTest(path string) error {
 		}
 		fmt.Printf("Scanner: %s, documentinvoer: %s\n", st.State, adf)
 	}
-	if err := os.MkdirAll(cfg.Folder, 0o755); err != nil {
-		return fmt.Errorf("map %s kan niet worden aangemaakt: %w", cfg.Folder, err)
+	for _, t := range cfg.targets() {
+		if err := checkFolder(t.Folder); err != nil {
+			return err
+		}
 	}
-	probe := filepath.Join(cfg.Folder, ".scandrop-test")
-	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
-		return fmt.Errorf("kan niet schrijven in %s: %w", cfg.Folder, err)
-	}
-	_ = os.Remove(probe)
-	fmt.Println("Map beschrijfbaar:  ja")
+	fmt.Println("Mappen beschrijfbaar: ja")
 	fmt.Println("Alles in orde.")
 	return nil
+}
+
+func checkFolder(folder string) error {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		return fmt.Errorf("map %s kan niet worden aangemaakt: %w", folder, err)
+	}
+	probe := filepath.Join(folder, ".scandrop-test")
+	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+		return fmt.Errorf("kan niet schrijven in %s: %w", folder, err)
+	}
+	return os.Remove(probe)
+}
+
+// cmdTarget lists, adds or removes extra destinations. A running ScanDrop
+// picks up the change within a few seconds.
+func cmdTarget(path string, args []string) error {
+	cfg, err := loadConfig(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errNoConfig
+	} else if err != nil {
+		return err
+	}
+	action := ""
+	if len(args) > 0 {
+		action = strings.ToLower(args[0])
+	}
+	switch action {
+	case "":
+		for i, t := range cfg.targets() {
+			kind := "extra"
+			if i == 0 {
+				kind = "deze computer"
+			}
+			fmt.Printf("  %-14s %s  (%s)\n", t.Name, t.Folder, kind)
+		}
+		return nil
+	case "toevoegen", "add":
+		if len(args) != 3 {
+			return errors.New("gebruik: scandrop doel toevoegen <naam> <map|icloud>")
+		}
+		folder, err := resolveFolder(args[2])
+		if err != nil {
+			return err
+		}
+		t := Target{Name: args[1], Folder: folder}
+		if strings.EqualFold(args[2], "icloud") {
+			t.AfterScan = "niets" // geen Finder-venster voor scans die naar de iPhone gaan
+		}
+		cfg.Extra = append(cfg.Extra, t)
+		if err := cfg.normalize(); err != nil {
+			return err
+		}
+		if err := checkFolder(folder); err != nil {
+			return err
+		}
+		if err := cfg.save(path); err != nil {
+			return err
+		}
+		fmt.Printf("Doel %q toegevoegd: scans komen in %s.\nHet verschijnt binnen een paar seconden op het printerscherm.\n", t.Name, folder)
+		return nil
+	case "verwijderen", "remove":
+		if len(args) != 2 {
+			return errors.New("gebruik: scandrop doel verwijderen <naam>")
+		}
+		i := cfg.findExtra(args[1])
+		if i < 0 {
+			return fmt.Errorf("er is geen extra doel %q", args[1])
+		}
+		cfg.Extra = append(cfg.Extra[:i], cfg.Extra[i+1:]...)
+		if err := cfg.save(path); err != nil {
+			return err
+		}
+		fmt.Printf("Doel %q verwijderd; het verdwijnt binnen een paar seconden van het printerscherm.\n", args[1])
+		return nil
+	}
+	return errors.New("gebruik: scandrop doel [toevoegen <naam> <map|icloud> | verwijderen <naam>]")
 }
 
 func cmdScan(path, name string) error {
@@ -338,19 +479,24 @@ func cmdUnregister(path string) error {
 	if err != nil {
 		return err
 	}
-	statePath := filepath.Join(configDir(), "aanmelding.txt")
-	data, err := os.ReadFile(statePath)
-	if err != nil {
+	files, _ := filepath.Glob(filepath.Join(configDir(), "aanmelding*.txt"))
+	if len(files) == 0 {
 		fmt.Println("Er staat geen aanmelding van deze computer open.")
 		return nil
 	}
-	sub := strings.TrimSpace(string(data))
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	if err := NewClient(cfg.Printer).Unsubscribe(ctx, sub); err != nil {
-		return err
+	cl := NewClient(cfg.Printer)
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		if err := cl.Unsubscribe(ctx, strings.TrimSpace(string(data))); err != nil {
+			return err
+		}
+		_ = os.Remove(f)
 	}
-	_ = os.Remove(statePath)
 	fmt.Println("Afgemeld: deze computer staat niet meer op het printerscherm.")
 	return nil
 }
