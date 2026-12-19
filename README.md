@@ -21,14 +21,16 @@ Biedt de printer bij de glasplaat aan om nog een pagina te scannen, dan komen al
 
 Download de zip van de [laatste release](../../releases/latest) en pak hem uit.
 
-- **Mac:** dubbelklik op `Installeer op Mac.command`. De eerste keer vraagt de installatie om het IP-adres van de printer. macOS kan eenmalig vragen of ScanDrop het lokale netwerk mag gebruiken: kies Sta toe.
-- **Windows:** dubbelklik op `Installeer op Windows.cmd`. Ook hier wordt de eerste keer om het IP-adres gevraagd.
+- **Mac:** dubbelklik op `Installeer op Mac.command`. macOS kan eenmalig vragen of ScanDrop het lokale netwerk mag gebruiken: kies Sta toe.
+- **Windows:** pak de zip eerst uit (rechtermuisknop > Alles uitpakken) en dubbelklik dan op `Installeer op Windows.cmd`.
+
+De installatie zoekt de printer zelf op het netwerk. Alleen als dat niet lukt, of als er meer dan een geschikte printer is, vraagt hij om het IP-adres.
 
 ScanDrop is niet ondertekend door Apple of Microsoft. Blokkeert macOS het installatiebestand, open het dan via Systeeminstellingen > Privacy en beveiliging > Toch openen. Toont Windows een SmartScreen-waarschuwing, kies dan Meer informatie > Toch uitvoeren.
 
 ScanDrop start daarna vanzelf als je inlogt. Verwijderen kan met `Verwijder van Mac.command` of `Verwijder van Windows.cmd`. Je scans en instellingen blijven dan bewaard.
 
-Het IP-adres staat op het printerscherm onder Netwerk. Geef de printer in je router een vast adres, dan blijft ScanDrop hem altijd vinden.
+Het IP-adres staat op het printerscherm onder Netwerk. Krijgt de printer later een ander adres van de router, dan zoekt ScanDrop hem zelf terug (via mDNS, op basis van de vaste herkenning van de printer). Een vast adres in de router blijft het betrouwbaarst.
 
 ## Op een server of in Docker
 
@@ -80,7 +82,9 @@ Na een wijziging ScanDrop herstarten: op de Mac `launchctl kickstart -k gui/$(id
 ## Handige opdrachten
 
 ```
-scandrop init 192.168.1.50   printer instellen of een nieuw adres opgeven
+scandrop init                printer zoeken en instellen
+scandrop init 192.168.1.50   printer instellen met een vast adres
+scandrop zoek                laat alle scanners op het netwerk zien
 scandrop test                controleert printer, instellingen en map
 scandrop scan PDF            scant meteen, zonder het printerscherm
 scandrop afmelden            haalt deze computer van het printerscherm

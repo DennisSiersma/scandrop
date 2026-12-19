@@ -372,3 +372,70 @@ func TestNoConfigWithoutPrinter(t *testing.T) {
 		t.Fatalf("expected errNoConfig, got %v", err)
 	}
 }
+
+func TestMDNSQueryAndAnswer(t *testing.T) {
+	q := mdnsQuery()
+	if got := int(q[4])<<8 | int(q[5]); got != 2 {
+		t.Fatalf("expected 2 questions, got %d", got)
+	}
+	if !bytes.Contains(q, []byte("\x06_uscan\x04_tcp\x05local\x00")) {
+		t.Errorf("query does not ask for _uscan._tcp.local")
+	}
+	if isMDNSAnswer(q) {
+		t.Errorf("a query is not an answer")
+	}
+	answer := append([]byte{}, q...)
+	answer[2] = 0x84 // QR + AA
+	answer[7] = 1    // one answer
+	if !isMDNSAnswer(answer) {
+		t.Errorf("answer not recognised")
+	}
+}
+
+func TestIdentifyFindsWalkupScanner(t *testing.T) {
+	fp := &fakePrinter{}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	found := identify(context.Background(), []string{addr, "127.0.0.1:1"})
+	if len(found) != 1 || !found[0].Walkup || found[0].Address != addr || found[0].UUID != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("unexpected result: %+v", found)
+	}
+}
+
+func TestAgentFollowsPrinterToNewAddress(t *testing.T) {
+	fp := &fakePrinter{}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+	newAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	a := newTestAgent(t, "http://127.0.0.1:1", t.TempDir()) // old address: nothing there
+	a.cfgPath = filepath.Join(t.TempDir(), "config.json")
+	a.locate = func(ctx context.Context) []Found {
+		return []Found{{Address: newAddr, Model: "HP", UUID: a.cfg.PrinterUUID, Walkup: true}}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		fp.mu.Lock()
+		n := fp.subscriptions
+		fp.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	if fp.subscriptions == 0 {
+		t.Fatal("agent did not register at the new address")
+	}
+	saved, err := loadConfig(a.cfgPath)
+	if err != nil || saved.Printer != newAddr {
+		t.Fatalf("new address not saved: %v %+v", err, saved)
+	}
+}

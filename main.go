@@ -18,14 +18,15 @@ import (
 	_ "time/tzdata" // juiste tijd in bestandsnamen, ook in een kale container
 )
 
-const version = "1.1.0"
+const version = "1.2.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `ScanDrop %s - scannen vanaf de HP-printer naar deze computer
 
 Gebruik:
   scandrop [-config pad] start          draai op de achtergrond (standaard)
-  scandrop [-config pad] init <adres>   stel de printer in (IP-adres of naam)
+  scandrop [-config pad] init [adres]   stel de printer in (zonder adres: zelf zoeken)
+  scandrop zoek                         zoek scanners op het netwerk
   scandrop [-config pad] test           controleer de printer en de instellingen
   scandrop [-config pad] scan [naam]    scan nu meteen met een snelkoppeling
   scandrop [-config pad] afmelden       haal deze computer van het printerscherm
@@ -83,6 +84,8 @@ func main() {
 		err = cmdInit(*cfgPath, strings.TrimSpace(strings.Join(fl.Args()[1:], " ")))
 	case "test":
 		err = cmdTest(*cfgPath)
+	case "zoek", "search":
+		err = cmdSearch()
 	case "scan":
 		err = cmdScan(*cfgPath, strings.Join(fl.Args()[1:], " "))
 	case "afmelden":
@@ -101,7 +104,7 @@ func main() {
 	}
 }
 
-var errNoConfig = errors.New("nog geen printer ingesteld; voer eerst 'scandrop init <IP-adres van de printer>' uit")
+var errNoConfig = errors.New("nog geen printer ingesteld; voer eerst 'scandrop init' uit")
 
 // loadExisting reads the config and explains what to do when there is none.
 // SCANDROP_* environment variables override the file; with SCANDROP_PRINTER
@@ -144,7 +147,11 @@ func cmdInit(path, printer string) error {
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if printer == "" {
-			return errNoConfig
+			found, err := findOnePrinter()
+			if err != nil {
+				return err
+			}
+			printer = found.Address
 		}
 		cfg = defaultConfig()
 		created = true
@@ -182,6 +189,44 @@ func cmdInit(path, printer string) error {
 	return nil
 }
 
+// findOnePrinter searches the network during installation, so nobody has
+// to look up the printer's address.
+func findOnePrinter() (Found, error) {
+	fmt.Println("Printer zoeken op het netwerk...")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	found := walkupOnly(Discover(ctx, true))
+	switch len(found) {
+	case 0:
+		return Found{}, errors.New("geen printer gevonden die scannen naar computer ondersteunt; geef het adres zelf op met 'scandrop init <adres>' (te vinden op het printerscherm onder Netwerk)")
+	case 1:
+		return found[0], nil
+	}
+	fmt.Println("Meerdere printers gevonden:")
+	for _, f := range found {
+		fmt.Println("  ", f)
+	}
+	return Found{}, errors.New("kies er een met 'scandrop init <adres>'")
+}
+
+func cmdSearch() error {
+	fmt.Println("Scanners zoeken op het netwerk...")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	found := Discover(ctx, true)
+	if len(found) == 0 {
+		return errors.New("geen scanners gevonden")
+	}
+	for _, f := range found {
+		walkup := "nee"
+		if f.Walkup {
+			walkup = "ja"
+		}
+		fmt.Printf("  %-16s %s (scannen naar computer: %s)\n", f.Address, f.Model, walkup)
+	}
+	return nil
+}
+
 func cmdStart(path string) error {
 	logger, closeLog := openLog()
 	defer closeLog()
@@ -207,7 +252,9 @@ func cmdStart(path string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	NewAgent(cfg, logger).Run(ctx)
+	agent := NewAgent(cfg, logger)
+	agent.cfgPath = path
+	agent.Run(ctx)
 	logger.Printf("ScanDrop gestopt")
 	return nil
 }

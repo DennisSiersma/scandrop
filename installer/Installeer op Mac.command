@@ -53,10 +53,13 @@ if [ -f "$CONFIG" ]; then
   "$EXE" init
 else
   PRINTER="${1:-${SCANDROP_PRINTER:-}}"
-  if [ -z "$PRINTER" ]; then
+  if [ -n "$PRINTER" ]; then
+    "$EXE" init "$PRINTER"
+  elif ! "$EXE" init; then
+    # Zelf zoeken leverde niets op: dan toch het adres vragen.
     read -r -p "IP-adres van de printer (te vinden op het printerscherm onder Netwerk): " PRINTER
+    "$EXE" init "$PRINTER"
   fi
-  "$EXE" init "$PRINTER"
 fi
 
 mkdir -p "$HOME/Library/LaunchAgents"

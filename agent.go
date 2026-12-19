@@ -15,9 +15,16 @@ import (
 // treating it as a connection problem.
 var errRegisterAgain = errors.New("opnieuw aanmelden")
 
+// unreachableError means the printer is not (or no longer) at the
+// configured address.
+type unreachableError struct{ msg string }
+
+func (e unreachableError) Error() string { return e.msg }
+
 // Agent keeps this computer registered on the printer panel and turns
 // walkup events into files.
 type Agent struct {
+	cfgPath   string
 	cfg       *Config
 	cl        *Client
 	log       *log.Logger
@@ -25,6 +32,10 @@ type Agent struct {
 	sub       string
 	notify    func(title, msg string)
 	afterSave func(files []string)
+	// locate finds scanners nearby; only mDNS, never a subnet scan, because
+	// a laptop at the office must not probe the office network.
+	locate     func(ctx context.Context) []Found
+	lastLocate time.Time
 	// Timings are fields so the tests can shorten them.
 	feederGrace  time.Duration
 	platenGrace  time.Duration
@@ -44,6 +55,9 @@ func NewAgent(cfg *Config, logger *log.Logger) *Agent {
 		pollSeconds:  100,
 		maxBackoff:   60 * time.Second,
 		firstBackoff: 5 * time.Second,
+	}
+	a.locate = func(ctx context.Context) []Found {
+		return identify(ctx, mdnsLookup(ctx, 2500*time.Millisecond))
 	}
 	a.notify = func(title, msg string) {
 		if cfg.Notify {
@@ -70,6 +84,7 @@ func (a *Agent) Run(ctx context.Context) {
 	backoff := a.firstBackoff
 	lastProblem := ""
 	quickRetries := 0
+	misses := 0
 	for ctx.Err() == nil {
 		started := time.Now()
 		err := a.session(ctx)
@@ -94,6 +109,16 @@ func (a *Agent) Run(ctx context.Context) {
 		if time.Since(started) > 2*time.Minute {
 			backoff = a.firstBackoff
 		}
+		var ue unreachableError
+		if errors.As(err, &ue) {
+			misses++
+			if misses >= 3 && a.relocate(ctx) {
+				misses, backoff, lastProblem = 0, a.firstBackoff, ""
+				continue
+			}
+		} else {
+			misses = 0
+		}
 		msg := "verbinding met de printer verbroken"
 		if err != nil {
 			msg = err.Error()
@@ -111,6 +136,30 @@ func (a *Agent) Run(ctx context.Context) {
 		}
 	}
 	a.unregister()
+}
+
+// relocate looks for the configured printer (by UUID) at a new address,
+// for when the router handed it another IP. At most once per 10 minutes.
+func (a *Agent) relocate(ctx context.Context) bool {
+	if a.cfg.PrinterUUID == "" || time.Since(a.lastLocate) < 10*time.Minute {
+		return false
+	}
+	a.lastLocate = time.Now()
+	for _, f := range a.locate(ctx) {
+		if !strings.EqualFold(f.UUID, a.cfg.PrinterUUID) || f.Address == a.cfg.Printer {
+			continue
+		}
+		a.log.Printf("printer gevonden op nieuw adres %s (was %s)", f.Address, a.cfg.Printer)
+		a.cfg.Printer = f.Address
+		a.cl = NewClient(f.Address)
+		if a.cfgPath != "" {
+			if err := a.cfg.save(a.cfgPath); err != nil {
+				a.log.Printf("nieuw adres niet opgeslagen: %v", err)
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func (a *Agent) unregister() {
@@ -160,10 +209,10 @@ func (a *Agent) register(ctx context.Context) error {
 func (a *Agent) checkPrinter(ctx context.Context) (*Capabilities, error) {
 	caps, err := a.cl.Capabilities(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("printer op %s niet bereikbaar (%v)", a.cfg.Printer, err)
+		return nil, unreachableError{fmt.Sprintf("printer op %s niet bereikbaar (%v)", a.cfg.Printer, err)}
 	}
 	if a.cfg.PrinterUUID != "" && !strings.EqualFold(caps.UUID, a.cfg.PrinterUUID) {
-		return nil, fmt.Errorf("het apparaat op %s is niet de ingestelde printer (ander netwerk?)", a.cfg.Printer)
+		return nil, unreachableError{fmt.Sprintf("het apparaat op %s is niet de ingestelde printer (ander netwerk?)", a.cfg.Printer)}
 	}
 	if !caps.Walkup {
 		return nil, fmt.Errorf("%s ondersteunt geen scannen naar computer via eSCL", caps.Model)

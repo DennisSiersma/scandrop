@@ -27,9 +27,13 @@ $config = Join-Path $env:APPDATA 'ScanDrop\config.json'
 if (Test-Path $config) {
     Start-Process -FilePath $exe -ArgumentList 'init' -Wait -NoNewWindow
 } else {
-    $printer = Read-Host 'IP-adres van de printer (te vinden op het printerscherm onder Netwerk)'
-    $p = Start-Process -FilePath $exe -ArgumentList @('init', $printer) -Wait -NoNewWindow -PassThru
-    if ($p.ExitCode -ne 0) { throw 'De printer kon niet worden ingesteld.' }
+    # Eerst zelf zoeken; lukt dat niet, dan het adres vragen.
+    $p = Start-Process -FilePath $exe -ArgumentList 'init' -Wait -NoNewWindow -PassThru
+    if ($p.ExitCode -ne 0) {
+        $printer = Read-Host 'IP-adres van de printer (te vinden op het printerscherm onder Netwerk)'
+        $p = Start-Process -FilePath $exe -ArgumentList @('init', $printer) -Wait -NoNewWindow -PassThru
+        if ($p.ExitCode -ne 0) { throw 'De printer kon niet worden ingesteld.' }
+    }
 }
 
 # Starten bij aanmelden, en opnieuw starten als het programma onverwacht stopt.
