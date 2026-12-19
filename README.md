@@ -24,6 +24,8 @@ Download de zip van de [laatste release](../../releases/latest) en pak hem uit.
 - **Mac:** dubbelklik op `Installeer op Mac.command`. De eerste keer vraagt de installatie om het IP-adres van de printer. macOS kan eenmalig vragen of ScanDrop het lokale netwerk mag gebruiken: kies Sta toe.
 - **Windows:** dubbelklik op `Installeer op Windows.cmd`. Ook hier wordt de eerste keer om het IP-adres gevraagd.
 
+ScanDrop is niet ondertekend door Apple of Microsoft. Blokkeert macOS het installatiebestand, open het dan via Systeeminstellingen > Privacy en beveiliging > Toch openen. Toont Windows een SmartScreen-waarschuwing, kies dan Meer informatie > Toch uitvoeren.
+
 ScanDrop start daarna vanzelf als je inlogt. Verwijderen kan met `Verwijder van Mac.command` of `Verwijder van Windows.cmd`. Je scans en instellingen blijven dan bewaard.
 
 Het IP-adres staat op het printerscherm onder Netwerk. Geef de printer in je router een vast adres, dan blijft ScanDrop hem altijd vinden.
