@@ -19,18 +19,28 @@ Biedt de printer bij de glasplaat aan om nog een pagina te scannen, dan komen al
 
 ## Installeren
 
-Download de zip van de [laatste release](../../releases/latest) en pak hem uit.
+Download het bestand voor jouw computer van de [laatste release](../../releases/latest).
 
-- **Mac:** dubbelklik op `Installeer op Mac.command`. macOS kan eenmalig vragen of ScanDrop het lokale netwerk mag gebruiken: kies Sta toe.
-- **Windows:** pak de zip eerst uit (rechtermuisknop > Alles uitpakken) en dubbelklik dan op `Installeer op Windows.cmd`.
+- **Mac:** `ScanDrop-<versie>-Mac.zip`. Open `ScanDrop.app` en kies **Installeren**. ScanDrop zet zichzelf in de map Apps in je thuismap en zoekt de printer. macOS kan eenmalig vragen of ScanDrop het lokale netwerk mag gebruiken: kies Sta toe. De app is ondertekend en door Apple gecontroleerd, dus macOS opent hem zonder waarschuwing.
+- **Windows:** `ScanDrop-<versie>-Windows.zip`. Pak de zip uit (rechtermuisknop > Alles uitpakken) en dubbelklik op `Installeer op Windows.cmd`. De Windows-versie is niet ondertekend: toont Windows een SmartScreen-waarschuwing, kies dan Meer informatie > Toch uitvoeren.
 
-De installatie zoekt de printer zelf op het netwerk. Alleen als dat niet lukt, of als er meer dan een geschikte printer is, vraagt hij om het IP-adres.
+De installatie zoekt de printer zelf op het netwerk. Alleen als dat niet lukt, of als er meer dan een geschikte printer is, vraagt hij om het IP-adres. ScanDrop start daarna vanzelf als je inlogt.
 
-ScanDrop is niet ondertekend door Apple of Microsoft. Blokkeert macOS het installatiebestand, open het dan via Systeeminstellingen > Privacy en beveiliging > Toch openen. Toont Windows een SmartScreen-waarschuwing, kies dan Meer informatie > Toch uitvoeren.
-
-ScanDrop start daarna vanzelf als je inlogt. Verwijderen kan met `Verwijder van Mac.command` of `Verwijder van Windows.cmd`. Je scans en instellingen blijven dan bewaard.
+**Verwijderen:** open op de Mac `ScanDrop.app` (in de map Apps in je thuismap) en kies Verwijderen. Op Windows dubbelklik je op `Verwijder van Windows.cmd`. Je scans en instellingen blijven bewaard.
 
 Het IP-adres staat op het printerscherm onder Netwerk. Krijgt de printer later een ander adres van de router, dan zoekt ScanDrop hem zelf terug (via mDNS, op basis van de vaste herkenning van de printer). Een vast adres in de router blijft het betrouwbaarst.
+
+## Updates
+
+ScanDrop op de Mac en op Windows werkt zichzelf bij. Kort na het starten en daarna eens per dag kijkt hij op GitHub of er een nieuwe versie is. Is die er, dan wacht hij tot een lopende scan klaar is, installeert de nieuwe versie en start opnieuw.
+
+Een update wordt alleen geinstalleerd als:
+
+- `manifest.json` van de release klopt met de handtekening van de ontwikkelaar (ed25519; de openbare sleutel zit in ScanDrop zelf);
+- het gedownloade bestand dezelfde controlesom (SHA-256) heeft als in dat manifest;
+- op de Mac de nieuwe app bovendien is ondertekend door hetzelfde Apple-ontwikkelaarsteam.
+
+Nu meteen bijwerken kan met `scandrop bijwerken`. Uitzetten kan met `"automatisch_bijwerken": false` in `config.json`. In Docker staat bijwerken uit; daar werk je de container bij.
 
 ## Meer doelen: bijvoorbeeld iCloud voor je iPhone
 
@@ -77,8 +87,9 @@ In een container stel je ScanDrop in met omgevingsvariabelen. Ze gaan voor op `c
 | `SCANDROP_NA_SCAN` | `toon_in_map`, `open` of `niets` (container: `niets`) |
 | `SCANDROP_MELDING` | `true` of `false` (container: `false`) |
 | `SCANDROP_CONFIG_DIR` | Map voor `config.json` en het logboek (container: `/config`) |
+| `SCANDROP_BIJWERKEN` | `true` of `false` (container: `false`) |
 
-Zonder Docker kan ook: de zip bevat `scandrop-linux-amd64` en `scandrop-linux-arm64`.
+Zonder Docker kan ook: bij elke release staan `scandrop-linux-amd64` en `scandrop-linux-arm64`.
 
 ## Instellingen
 
@@ -98,6 +109,7 @@ Het bestand `config.json` staat op:
 | `melding` | `true` of `false` |
 | `snelkoppelingen` | Maximaal 5. Per stuk: `naam`, `formaat` (`pdf`/`jpeg`), `kleur` (`kleur`/`grijs`), `resolutie` (75 tot 600) |
 | `extra_doelen` | Extra doelen op het printerscherm, zie hierboven |
+| `automatisch_bijwerken` | `true` of `false` (standaard aan op Mac en Windows) |
 
 Na een wijziging ScanDrop herstarten: op de Mac `launchctl kickstart -k gui/$(id -u)/nl.farcon.scandrop`, op Windows de taak ScanDrop opnieuw starten (of uit- en weer inloggen).
 
@@ -110,6 +122,7 @@ scandrop zoek                laat alle scanners op het netwerk zien
 scandrop test                controleert printer, instellingen en map
 scandrop scan PDF            scant meteen, zonder het printerscherm
 scandrop afmelden            haalt deze computer van het printerscherm
+scandrop bijwerken           installeert nu de nieuwste versie
 ```
 
 Het programma staat op de Mac in `~/Applications/ScanDrop.app/Contents/MacOS/scandrop` en op Windows in `%LOCALAPPDATA%\ScanDrop\scandrop.exe`. Het logboek `scandrop.log` staat naast `config.json`.
@@ -131,16 +144,21 @@ ScanDrop gebruikt eSCL (AirScan) met de uitbreiding voor scannen naar computer:
 
 Met dank aan [node-hp-scan-to](https://github.com/manuc66/node-hp-scan-to), waar dit protocol is uitgezocht.
 
-## Bouwen
+## Bouwen en uitbrengen
 
 Go 1.24 of nieuwer, geen externe bibliotheken.
 
 ```
 go test ./...
-./build.sh          # maakt dist/ScanDrop-<versie>.zip met alle installers en programma's
+./build.sh          # alle programma's en de Windows-zip in dist/upload
 ```
 
-Een nieuwe versie uitbrengen: zet `version` in `main.go`, en push een tag zoals `v1.0.1`. GitHub Actions bouwt dan de zip en maakt de release.
+Een nieuwe versie uitbrengen:
+
+1. Zet `version` in `main.go` en push een tag, zoals `v1.4.1`. GitHub Actions test en bouwt alles en maakt een concept-release.
+2. Draai op de Mac met het Developer ID-certificaat `scripts/release-mac.sh 1.4.1`. Dat bouwt een universal `ScanDrop.app`, ondertekent en notariseert die, ondertekent `manifest.json` voor de updates en publiceert de release.
+
+Het script verwacht het notarisatieprofiel `scandrop` (`xcrun notarytool store-credentials scandrop ...`) en de sleutel voor updates in `~/.config/scandrop-release/update-signing-key.pem`. Bewaar een reservekopie van die sleutel: zonder de sleutel kunnen bestaande installaties zichzelf niet meer bijwerken.
 
 ## Licentie
 

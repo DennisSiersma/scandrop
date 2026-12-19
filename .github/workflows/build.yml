@@ -28,11 +28,12 @@ jobs:
         run: ./build.sh
       - name: Docker image
         run: docker build -t scandrop:test . && docker run --rm scandrop:test versie
-      - name: Release
+      - name: Concept-release
+        # De Mac-app wordt daarna ondertekend en genotariseerd met
+        # scripts/release-mac.sh; dat script publiceert de release ook.
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/ScanDrop-*.zip \
-            --title "ScanDrop ${GITHUB_REF_NAME#v}" \
-            --notes "Download de zip, pak hem uit en dubbelklik op het installatiebestand voor Mac of Windows. Zie LEESMIJ.md in de zip."
+          gh release create "$GITHUB_REF_NAME" dist/upload/* --draft \
+            --title "ScanDrop ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md

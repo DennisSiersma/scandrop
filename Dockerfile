@@ -14,7 +14,8 @@ COPY --from=build /scandrop /scandrop
 ENV SCANDROP_CONFIG_DIR=/config \
     SCANDROP_FOLDER=/scans \
     SCANDROP_NA_SCAN=niets \
-    SCANDROP_MELDING=false
+    SCANDROP_MELDING=false \
+    SCANDROP_BIJWERKEN=false
 VOLUME ["/config", "/scans"]
 ENTRYPOINT ["/scandrop"]
 CMD ["start"]

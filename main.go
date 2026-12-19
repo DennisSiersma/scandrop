@@ -19,7 +19,7 @@ import (
 	_ "time/tzdata" // juiste tijd in bestandsnamen, ook in een kale container
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `ScanDrop %s - scannen vanaf de HP-printer naar deze computer
@@ -28,6 +28,7 @@ Gebruik:
   scandrop [-config pad] start          draai op de achtergrond (standaard)
   scandrop [-config pad] init [adres]   stel de printer in (zonder adres: zelf zoeken)
   scandrop zoek                         zoek scanners op het netwerk
+  scandrop bijwerken                    installeer nu de nieuwste versie
   scandrop [-config pad] doel           laat de doelen op het printerscherm zien
   scandrop [-config pad] doel toevoegen <naam> <map|icloud>
   scandrop [-config pad] doel verwijderen <naam>
@@ -58,13 +59,19 @@ func openLog() (*log.Logger, func()) {
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
-		return log.New(lenientWriter{os.Stdout}, "", log.LstdFlags), func() {}
+		fmt.Fprintf(os.Stderr, "logboek %s niet te openen: %v\n", path, err)
+		return log.New(lenientWriter{os.Stderr}, "", log.LstdFlags), func() {}
 	}
 	w := io.MultiWriter(lenientWriter{f}, lenientWriter{os.Stdout})
 	return log.New(w, "", log.LstdFlags), func() { _ = f.Close() }
 }
 
 func main() {
+	if appModeRequested(os.Args) {
+		// Op de Mac geopend vanuit de Finder: installeren of status tonen.
+		runAppMode()
+		return
+	}
 	prepareConsole(os.Args)
 	fl := flag.NewFlagSet("scandrop", flag.ContinueOnError)
 	fl.Usage = usage
@@ -88,6 +95,8 @@ func main() {
 		err = cmdInit(*cfgPath, strings.TrimSpace(strings.Join(fl.Args()[1:], " ")))
 	case "test":
 		err = cmdTest(*cfgPath)
+	case "bijwerken", "update":
+		err = cmdUpdate()
 	case "doel", "doelen":
 		err = cmdTarget(*cfgPath, fl.Args()[1:])
 	case "zoek", "search":
@@ -237,12 +246,22 @@ func cmdStart(path string) error {
 	logger, closeLog := openLog()
 	defer closeLog()
 
-	lock, err := net.Listen("tcp", "127.0.0.1:47819")
+	// Na een update start de nieuwe versie terwijl de oude nog afsluit:
+	// dan even wachten tot die klaar is.
+	var lock net.Listener
+	var err error
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		if lock, err = net.Listen("tcp", "127.0.0.1:47819"); err == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Second)
+	}
 	if err != nil {
 		logger.Printf("ScanDrop draait al; deze kopie stopt")
 		return nil
 	}
 	defer lock.Close()
+	cleanupAfterUpdate()
 
 	cfg, err := loadExisting(path)
 	if err != nil {
@@ -255,8 +274,52 @@ func cmdStart(path string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	runTargets(ctx, path, cfg, logger)
-	logger.Printf("ScanDrop gestopt")
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	restart := make(chan struct{})
+	if cfg.autoUpdate() {
+		go NewUpdater(logger).Loop(runCtx, restart)
+		go func() {
+			select {
+			case <-restart:
+				cancelRun()
+			case <-runCtx.Done():
+			}
+		}()
+	}
+	runTargets(runCtx, path, cfg, logger)
+	select {
+	case <-restart:
+		logger.Printf("ScanDrop herstart met de nieuwe versie")
+		afterUpdate()
+	default:
+		logger.Printf("ScanDrop gestopt")
+	}
+	return nil
+}
+
+// cmdUpdate checks for a new version right away and installs it.
+func cmdUpdate() error {
+	u := NewUpdater(log.New(lenientWriter{os.Stdout}, "", 0))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	m, err := u.Latest(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println("Geinstalleerd:", version)
+	fmt.Println("Nieuwste:     ", m.Version)
+	if !newerVersion(m.Version, version) {
+		fmt.Println("ScanDrop is bijgewerkt.")
+		return nil
+	}
+	if err := u.Apply(ctx, m); err != nil {
+		return err
+	}
+	fmt.Println("Bijgewerkt naar", m.Version)
+	if err := restartService(); err != nil {
+		fmt.Println("Start ScanDrop opnieuw om de nieuwe versie te gebruiken:", err)
+	}
 	return nil
 }
 

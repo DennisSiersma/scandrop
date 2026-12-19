@@ -356,6 +356,7 @@ func (a *Agent) session(ctx context.Context) error {
 					a.log.Printf("onbekende keuze %q van de printer; ik gebruik %q", ev.Shortcut, sc.Name)
 				}
 				sess = &scanSession{shortcut: sc, started: time.Now(), dpi: sc.Resolution}
+				busy.Add(1)
 			}
 			source, err := a.scanInto(ctx, sess, ev)
 			if err != nil {
@@ -453,6 +454,7 @@ func lastSegment(p string) string {
 }
 
 func (a *Agent) finish(sess *scanSession) {
+	defer busy.Add(-1)
 	if len(sess.pages) == 0 {
 		if len(sess.problems) > 0 {
 			a.notify("Scannen mislukt", sess.problems[0])
