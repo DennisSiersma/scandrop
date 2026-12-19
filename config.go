@@ -39,6 +39,15 @@ type Config struct {
 	Notify      bool       `json:"melding"`
 	Shortcuts   []Shortcut `json:"snelkoppelingen"`
 	Extra       []Target   `json:"extra_doelen,omitempty"`
+	AutoUpdate  *bool      `json:"automatisch_bijwerken,omitempty"`
+}
+
+// autoUpdate tells whether ScanDrop may install new versions by itself.
+func (c *Config) autoUpdate() bool {
+	if c.AutoUpdate != nil {
+		return *c.AutoUpdate
+	}
+	return autoUpdateDefault()
 }
 
 // maxExtraTargets keeps room on the printer (10 destinations in total) for
@@ -232,6 +241,14 @@ func (c *Config) applyEnv() bool {
 	set("SCANDROP_FOLDER", func(v string) { c.Folder = v })
 	set("SCANDROP_PAPIER", func(v string) { c.Paper = v })
 	set("SCANDROP_NA_SCAN", func(v string) { c.AfterScan = v })
+	set("SCANDROP_BIJWERKEN", func(v string) {
+		on := true
+		switch strings.ToLower(v) {
+		case "0", "false", "nee", "no", "uit", "off":
+			on = false
+		}
+		c.AutoUpdate = &on
+	})
 	set("SCANDROP_MELDING", func(v string) {
 		switch strings.ToLower(v) {
 		case "0", "false", "nee", "no", "uit", "off":
