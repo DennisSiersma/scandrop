@@ -30,6 +30,33 @@ ScanDrop start daarna vanzelf als je inlogt. Verwijderen kan met `Verwijder van 
 
 Het IP-adres staat op het printerscherm onder Netwerk. Geef de printer in je router een vast adres, dan blijft ScanDrop hem altijd vinden.
 
+## Op een server of in Docker
+
+ScanDrop draait ook op Linux, bijvoorbeeld naast Paperless-ngx. Op het printerscherm verschijnt dan een extra doel (zoals "Paperless") en de scans gaan direct naar de consume-map. Zie [docker-compose.example.yml](docker-compose.example.yml):
+
+```
+git clone https://github.com/DennisSiersma/scandrop.git
+cd scandrop
+cp docker-compose.example.yml docker-compose.yml   # adres, naam en map aanpassen
+mkdir scandrop-config
+docker compose up -d --build
+docker compose logs -f scandrop
+```
+
+In een container stel je ScanDrop in met omgevingsvariabelen. Ze gaan voor op `config.json`:
+
+| Variabele | Betekenis |
+|---|---|
+| `SCANDROP_PRINTER` | IP-adres van de printer (verplicht bij de eerste start) |
+| `SCANDROP_NAME` | Naam op het printerscherm |
+| `SCANDROP_FOLDER` | Map voor de scans (in de container standaard `/scans`) |
+| `SCANDROP_PAPIER` | `A4` of `Letter` |
+| `SCANDROP_NA_SCAN` | `toon_in_map`, `open` of `niets` (container: `niets`) |
+| `SCANDROP_MELDING` | `true` of `false` (container: `false`) |
+| `SCANDROP_CONFIG_DIR` | Map voor `config.json` en het logboek (container: `/config`) |
+
+Zonder Docker kan ook: de zip bevat `scandrop-linux-amd64` en `scandrop-linux-arm64`.
+
 ## Instellingen
 
 Het bestand `config.json` staat op:

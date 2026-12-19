@@ -326,3 +326,49 @@ func TestConfigNormalize(t *testing.T) {
 		t.Errorf("cleanComputerName = %q", got)
 	}
 }
+
+func TestEnvironmentCreatesAndOverridesConfig(t *testing.T) {
+	fp := &fakePrinter{}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	scans := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	t.Setenv("SCANDROP_PRINTER", strings.TrimPrefix(srv.URL, "http://"))
+	t.Setenv("SCANDROP_NAME", "Paperless")
+	t.Setenv("SCANDROP_FOLDER", scans)
+	t.Setenv("SCANDROP_NA_SCAN", "niets")
+	t.Setenv("SCANDROP_MELDING", "false")
+
+	cfg, err := loadExisting(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Name != "Paperless" || cfg.Folder != scans || cfg.AfterScan != "niets" || cfg.Notify {
+		t.Errorf("environment not applied: %+v", cfg)
+	}
+	if cfg.PrinterUUID != "11111111-2222-3333-4444-555555555555" {
+		t.Errorf("printer UUID not stored: %q", cfg.PrinterUUID)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("config was not written: %v", err)
+	}
+
+	// A later start keeps the file but lets the environment win.
+	t.Setenv("SCANDROP_NAME", "Archief")
+	cfg, err = loadExisting(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Name != "Archief" {
+		t.Errorf("override not applied, name = %q", cfg.Name)
+	}
+}
+
+func TestNoConfigWithoutPrinter(t *testing.T) {
+	t.Setenv("SCANDROP_PRINTER", "")
+	if _, err := loadExisting(filepath.Join(t.TempDir(), "config.json")); err != errNoConfig {
+		t.Fatalf("expected errNoConfig, got %v", err)
+	}
+}

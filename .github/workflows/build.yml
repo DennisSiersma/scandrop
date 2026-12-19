@@ -26,6 +26,8 @@ jobs:
           go test ./...
       - name: Build
         run: ./build.sh
+      - name: Docker image
+        run: docker build -t scandrop:test . && docker run --rm scandrop:test versie
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:

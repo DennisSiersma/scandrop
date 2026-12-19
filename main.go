@@ -15,9 +15,10 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	_ "time/tzdata" // juiste tijd in bestandsnamen, ook in een kale container
 )
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `ScanDrop %s - scannen vanaf de HP-printer naar deze computer
@@ -103,12 +104,38 @@ func main() {
 var errNoConfig = errors.New("nog geen printer ingesteld; voer eerst 'scandrop init <IP-adres van de printer>' uit")
 
 // loadExisting reads the config and explains what to do when there is none.
+// SCANDROP_* environment variables override the file; with SCANDROP_PRINTER
+// set, a missing config is created on the spot (handy in Docker).
 func loadExisting(path string) (*Config, error) {
 	cfg, err := loadConfig(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, errNoConfig
+		if strings.TrimSpace(os.Getenv("SCANDROP_PRINTER")) == "" {
+			return nil, errNoConfig
+		}
+		cfg = defaultConfig()
+		cfg.applyEnv()
+		if err := cfg.normalize(); err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if caps, err := NewClient(cfg.Printer).Capabilities(ctx); err == nil {
+			cfg.PrinterUUID = caps.UUID
+		}
+		if err := cfg.save(path); err != nil {
+			return nil, err
+		}
+		return cfg, nil
 	}
-	return cfg, err
+	if err != nil {
+		return nil, err
+	}
+	if cfg.applyEnv() {
+		if err := cfg.normalize(); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
 }
 
 func cmdInit(path, printer string) error {

@@ -1,0 +1,14 @@
+# Voorbeeld: ScanDrop als doel "Paperless" op het printerscherm. Scans
+# komen direct in de consume-map van Paperless-ngx.
+services:
+  scandrop:
+    build: .
+    restart: unless-stopped
+    user: "1000:1000"          # eigenaar van de consume-map
+    environment:
+      - SCANDROP_PRINTER=192.168.1.50
+      - SCANDROP_NAME=Paperless
+      - TZ=Europe/Amsterdam
+    volumes:
+      - ./scandrop-config:/config
+      - /pad/naar/paperless/consume:/scans

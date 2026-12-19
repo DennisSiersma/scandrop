@@ -142,6 +142,32 @@ func (c *Config) normalize() error {
 	return nil
 }
 
+// applyEnv lets containers configure ScanDrop without editing config.json.
+// It returns true when at least one SCANDROP_* setting was applied.
+func (c *Config) applyEnv() bool {
+	applied := false
+	set := func(name string, apply func(string)) {
+		if v, ok := os.LookupEnv(name); ok && strings.TrimSpace(v) != "" {
+			apply(strings.TrimSpace(v))
+			applied = true
+		}
+	}
+	set("SCANDROP_PRINTER", func(v string) { c.Printer = v })
+	set("SCANDROP_NAME", func(v string) { c.Name = v })
+	set("SCANDROP_FOLDER", func(v string) { c.Folder = v })
+	set("SCANDROP_PAPIER", func(v string) { c.Paper = v })
+	set("SCANDROP_NA_SCAN", func(v string) { c.AfterScan = v })
+	set("SCANDROP_MELDING", func(v string) {
+		switch strings.ToLower(v) {
+		case "0", "false", "nee", "no", "uit", "off":
+			c.Notify = false
+		default:
+			c.Notify = true
+		}
+	})
+	return applied
+}
+
 func (c *Config) save(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
