@@ -19,7 +19,7 @@ import (
 	_ "time/tzdata" // juiste tijd in bestandsnamen, ook in een kale container
 )
 
-const version = "1.4.0"
+const version = "1.4.1"
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `ScanDrop %s - scannen vanaf de HP-printer naar deze computer

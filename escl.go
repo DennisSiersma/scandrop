@@ -120,13 +120,17 @@ type Capabilities struct {
 	Walkup       bool
 	MaxShortcuts int
 	AdfDuplex    bool
+	// SubscriptionTimeout is how long the printer keeps a registration
+	// (an hour on the 4302); zero when it does not say.
+	SubscriptionTimeout time.Duration
 }
 
 type capsXML struct {
 	MakeAndModel string `xml:"MakeAndModel"`
 	UUID         string `xml:"UUID"`
 	Walkup       *struct {
-		MaxScanShortcuts int `xml:"MaxScanShortcuts"`
+		MaxScanShortcuts    int `xml:"MaxScanShortcuts"`
+		SubscriptionTimeout int `xml:"SubscriptionTimeout"`
 	} `xml:"WalkupScanSupport"`
 	Adf *struct {
 		Duplex *struct{} `xml:"AdfDuplexInputCaps"`
@@ -149,6 +153,7 @@ func (c *Client) Capabilities(ctx context.Context) (*Capabilities, error) {
 	if x.Walkup != nil {
 		caps.Walkup = true
 		caps.MaxShortcuts = x.Walkup.MaxScanShortcuts
+		caps.SubscriptionTimeout = time.Duration(x.Walkup.SubscriptionTimeout) * time.Second
 	}
 	caps.AdfDuplex = x.Adf != nil && x.Adf.Duplex != nil
 	return caps, nil

@@ -49,6 +49,9 @@ type Agent struct {
 	pollSeconds  int
 	maxBackoff   time.Duration
 	firstBackoff time.Duration
+	// renewMargin: the registration is renewed this long before the printer
+	// would forget it, so the computer never drops off the panel.
+	renewMargin time.Duration
 }
 
 // NewAgent returns the agent for the main destination.
@@ -85,6 +88,7 @@ func newTargetAgent(cfg *Config, t Target, stateFile string, logger *log.Logger)
 		pollSeconds:  100,
 		maxBackoff:   60 * time.Second,
 		firstBackoff: 5 * time.Second,
+		renewMargin:  5 * time.Minute,
 	}
 	a.locate = func(ctx context.Context) []Found {
 		return identify(ctx, mdnsLookup(ctx, 2500*time.Millisecond))
@@ -233,6 +237,19 @@ func (a *Agent) removeStale(ctx context.Context) {
 	_ = os.Remove(a.statePath)
 }
 
+// renew swaps the registration for a fresh one. The old one goes first, so
+// the panel never lists this computer twice; the gap is a fraction of a second.
+func (a *Agent) renew(ctx context.Context) error {
+	if a.sub != "" {
+		if err := a.cl.Unsubscribe(ctx, a.sub); err != nil {
+			return err
+		}
+		a.sub = ""
+		_ = os.Remove(a.statePath)
+	}
+	return a.register(ctx)
+}
+
 func (a *Agent) register(ctx context.Context) error {
 	a.removeStale(ctx)
 	sub, err := a.cl.Subscribe(ctx, a.target.Name, shortcutNames(a.target.Shortcuts))
@@ -279,6 +296,13 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	a.log.Printf("aangemeld bij %s als %q met %s", caps.Model, a.target.Name, strings.Join(shortcutNames(a.target.Shortcuts), ", "))
 
+	// The printer forgets a registration after SubscriptionTimeout. Renew it
+	// a little before that, between scans, instead of waiting for the 404.
+	var renewAt time.Time
+	if caps.SubscriptionTimeout > a.renewMargin {
+		renewAt = time.Now().Add(caps.SubscriptionTimeout - a.renewMargin)
+	}
+
 	var sess *scanSession
 	unavailable := 0
 	defer func() {
@@ -288,7 +312,21 @@ func (a *Agent) session(ctx context.Context) error {
 	}()
 
 	for ctx.Err() == nil {
+		if sess == nil && !renewAt.IsZero() && !time.Now().Before(renewAt) {
+			if err := a.renew(ctx); err != nil {
+				return fmt.Errorf("aanmelding vernieuwen mislukt: %w", err)
+			}
+			renewAt = time.Now().Add(caps.SubscriptionTimeout - a.renewMargin)
+		}
 		timeout := a.pollSeconds
+		if sess == nil && !renewAt.IsZero() {
+			if left := int(time.Until(renewAt).Seconds() + 0.999); left < timeout {
+				timeout = left
+			}
+			if timeout < 1 {
+				timeout = 1
+			}
+		}
 		if sess != nil {
 			left := int(time.Until(sess.deadline).Seconds() + 0.999)
 			if left < timeout {

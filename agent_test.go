@@ -79,12 +79,19 @@ type fakePrinter struct {
 	expireNext    bool
 	hosts         map[string]int      // registrations per name on the panel
 	extraEvents   map[string][]string // events for other subscriptions
+	subTimeout    time.Duration       // advertised SubscriptionTimeout; enforced when set
+	created       time.Time           // when "abc" was last registered
+	expired       int                 // polls refused because "abc" had expired
 }
 
 func (f *fakePrinter) handler(t *testing.T) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/eSCL/ScannerCapabilities", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, fakeCaps)
+		caps := fakeCaps
+		if f.subTimeout > 0 {
+			caps = strings.Replace(caps, "<scan:MaxScanShortcuts>", fmt.Sprintf("<scan:SubscriptionTimeout>%d</scan:SubscriptionTimeout><scan:MaxScanShortcuts>", int(f.subTimeout/time.Second)), 1)
+		}
+		_, _ = io.WriteString(w, caps)
 	})
 	mux.HandleFunc("/eSCL/ScannerStatus", func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `<?xml version="1.0"?><scan:ScannerStatus xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm" xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03"><pwg:State>Idle</pwg:State><scan:AdfState>ScannerAdfLoaded</scan:AdfState></scan:ScannerStatus>`)
@@ -103,6 +110,9 @@ func (f *fakePrinter) handler(t *testing.T) http.Handler {
 				id = "sub-" + strings.ToLower(strings.ReplaceAll(m[1], " ", ""))
 			}
 			f.mu.Lock()
+			if id == "abc" {
+				f.created = time.Now()
+			}
 			f.subscriptions++
 			if f.hosts == nil {
 				f.hosts = map[string]int{}
@@ -132,6 +142,12 @@ func (f *fakePrinter) handler(t *testing.T) http.Handler {
 			t.Errorf("event poll without timeout")
 		}
 		f.mu.Lock()
+		if f.subTimeout > 0 && id == "abc" && time.Since(f.created) > f.subTimeout {
+			f.expired++
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		if f.expireNext && id == "abc" {
 			f.expireNext = false
 			f.mu.Unlock()
@@ -291,6 +307,46 @@ func TestReRegistersAfterPrinterForgetsSubscription(t *testing.T) {
 	}
 	if !strings.HasSuffix(files[0], ".jpg") {
 		t.Errorf("JPEG shortcut should give a .jpg, got %v", files)
+	}
+}
+
+func TestRenewsRegistrationBeforePrinterForgetsIt(t *testing.T) {
+	fp := &fakePrinter{subTimeout: 2 * time.Second}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+	a := newTestAgent(t, srv.URL, t.TempDir())
+	a.renewMargin = time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { a.Run(ctx); close(done) }()
+	time.Sleep(4500 * time.Millisecond)
+	cancel()
+	<-done
+
+	fp.mu.Lock()
+	defer fp.mu.Unlock()
+	if fp.expired != 0 {
+		t.Errorf("the registration expired %d times; it should have been renewed first", fp.expired)
+	}
+	if fp.subscriptions < 3 {
+		t.Errorf("expected the registration to be renewed about every second, got %d registrations", fp.subscriptions)
+	}
+	if fp.hosts["Testcomputer"] != fp.subscriptions || len(fp.deleted) != fp.subscriptions {
+		t.Errorf("every renewal should remove the old registration: %d registrations, %d removed", fp.subscriptions, len(fp.deleted))
+	}
+}
+
+func TestCapabilitiesReadSubscriptionTimeout(t *testing.T) {
+	fp := &fakePrinter{subTimeout: time.Hour}
+	srv := httptest.NewServer(fp.handler(t))
+	defer srv.Close()
+	caps, err := NewClient(strings.TrimPrefix(srv.URL, "http://")).Capabilities(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.SubscriptionTimeout != time.Hour {
+		t.Errorf("SubscriptionTimeout = %v, want 1h", caps.SubscriptionTimeout)
 	}
 }
 
