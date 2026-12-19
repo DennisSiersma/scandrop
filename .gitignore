@@ -1,0 +1,4 @@
+dist/
+bin/
+*.part
+.DS_Store
